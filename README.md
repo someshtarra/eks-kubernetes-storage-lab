@@ -4,6 +4,10 @@ A comprehensive, production-grade DevOps guide covering **AWS Elastic Block Stor
 
 ---
 
+![AWS EBS + EKS Storage Architecture](docs/images/aws-ebs-eks-storage-architecture.png)
+
+---
+
 ## Table of Contents
 
 1. [Fundamentals: Core Concepts & How Everything Connects](#1-fundamentals-core-concepts--how-everything-connects)
@@ -71,14 +75,16 @@ To understand persistent storage in Kubernetes on AWS, we must first break down 
 * **PersistentVolumeClaim (PVC):** A storage request made by a developer or Pod. Similar to how a Pod requests CPU and Memory, a PVC requests a specific size (e.g., `20Gi`) and access mode (e.g., `ReadWriteOnce`).
 * **AWS EBS CSI Driver:** The translator and bridge between Kubernetes and AWS. CSI stands for **Container Storage Interface**. When Kubernetes wants to attach an EBS disk to an EC2 instance, the EBS CSI Driver calls the AWS EC2 APIs (`AttachVolume`, `DetachVolume`, `CreateVolume`, `DeleteVolume`) on behalf of Kubernetes.
 
-### 1.2 How They Connect
+### 1.2 How It Works (Step-by-Step Flow)
 
-1. **AWS EBS** lives physically inside a specific **Availability Zone**.
-2. An **EKS Node** (EC2 instance) is launched in that same **Availability Zone**.
-3. The **EBS CSI Driver** translates Kubernetes API requests into AWS API calls to attach the EBS disk to the EC2 Node.
-4. The **Kubernetes PV** represents that attached volume inside the Kubernetes cluster.
-5. The **Kubernetes PVC** claims that PV.
-6. The **Pod** consumes the PVC and mounts it as a local directory (e.g., `/var/www/html`) inside the container.
+1. **User / Client requests application** via the AWS Load Balancer.
+2. **Request is routed to the Pod** running in a Worker Node (strictly placed in the same AZ as the EBS volume).
+3. **Pod references a PersistentVolumeClaim (PVC)** requesting storage.
+4. **PVC is bound to a PersistentVolume (PV)** matching storage capacity and access mode (`ReadWriteOnce`).
+5. **PV is backed by an AWS EBS Volume** in `us-east-1a` managed via the AWS EBS CSI Driver.
+6. **EBS CSI Driver attaches the EBS volume** to the worker node EC2 instance via AWS EC2 APIs.
+7. **Kubelet mounts the formatted volume** into the container filesystem at `/var/www/html`.
+8. **Application reads and writes data** directly to the mounted persistent path.
 
 ---
 
@@ -1743,6 +1749,9 @@ To organize this project cleanly within a GitHub repository, use the following l
 ```text
 kubernetes-storage/
 ├── README.md                                    # Master documentation & architectural guide
+├── docs/
+│   └── images/
+│       └── aws-ebs-eks-storage-architecture.png # Complete Architecture & Lifecycle Diagram
 ├── manifests/
 │   ├── 01-static-pv.yaml                        # Statically configured PV with nodeAffinity
 │   ├── 02-static-pvc.yaml                       # Statically bound PVC

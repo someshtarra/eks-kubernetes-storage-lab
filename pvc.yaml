@@ -7,7 +7,7 @@ metadata:
 
 spec:
   storageClassName: "" 
-  volumeName: fb-pv
+  volumeName: pv
   accessModes:
     - ReadWriteOnce
   resources:
