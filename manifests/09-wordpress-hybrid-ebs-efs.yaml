@@ -1,0 +1,186 @@
+# -------------------------------------------------------------
+# 1. AWS EFS StorageClass (Shared ReadWriteMany Storage)
+# -------------------------------------------------------------
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: efs-sc
+provisioner: efs.csi.aws.com
+parameters:
+  provisioningMode: efs-ap
+  fileSystemId: fs-0123456789abcdef0
+  directoryPerms: "0755"
+---
+# -------------------------------------------------------------
+# 2. Shared EFS PVC for WordPress Uploads (RWX across all AZs)
+# -------------------------------------------------------------
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: efs-wordpress-shared-pvc
+spec:
+  accessModes:
+    - ReadWriteMany
+  storageClassName: efs-sc
+  resources:
+    requests:
+      storage: 50Gi
+---
+# -------------------------------------------------------------
+# 3. MySQL Database Storage (Dedicated Low-Latency EBS gp3 RWO)
+# -------------------------------------------------------------
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mysql-ebs-pvc
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: ebs-gp3-sc
+  resources:
+    requests:
+      storage: 50Gi
+---
+# -------------------------------------------------------------
+# 4. MySQL Deployment (Database Tier with EBS)
+# -------------------------------------------------------------
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: wordpress-mysql
+  labels:
+    app: wordpress
+    tier: database
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: wordpress
+      tier: database
+  template:
+    metadata:
+      labels:
+        app: wordpress
+        tier: database
+    spec:
+      containers:
+        - name: mysql
+          image: mysql:8.0
+          env:
+            - name: MYSQL_ROOT_PASSWORD
+              value: "AdminRootSecure123!"
+            - name: MYSQL_DATABASE
+              value: "wordpress"
+            - name: MYSQL_USER
+              value: "wpuser"
+            - name: MYSQL_PASSWORD
+              value: "WpUserSecure456!"
+          ports:
+            - containerPort: 3306
+              name: mysql
+          volumeMounts:
+            - name: mysql-persistent-storage
+              mountPath: /var/lib/mysql
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: 1000m
+              memory: 2Gi
+      volumes:
+        - name: mysql-persistent-storage
+          persistentVolumeClaim:
+            claimName: mysql-ebs-pvc
+---
+# -------------------------------------------------------------
+# 5. WordPress Multi-Replica Web Tier (Spanning AZs with EFS)
+# -------------------------------------------------------------
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: wordpress-web
+  labels:
+    app: wordpress
+    tier: frontend
+spec:
+  replicas: 3 # Scaled across all AZs
+  selector:
+    matchLabels:
+      app: wordpress
+      tier: frontend
+  template:
+    metadata:
+      labels:
+        app: wordpress
+        tier: frontend
+    spec:
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app: wordpress
+              tier: frontend
+      containers:
+        - name: wordpress
+          image: wordpress:6.2-apache
+          env:
+            - name: WORDPRESS_DB_HOST
+              value: "wordpress-mysql-service:3306"
+            - name: WORDPRESS_DB_NAME
+              value: "wordpress"
+            - name: WORDPRESS_DB_USER
+              value: "wpuser"
+            - name: WORDPRESS_DB_PASSWORD
+              value: "WpUserSecure456!"
+          ports:
+            - containerPort: 80
+              name: http
+          volumeMounts:
+            # Mount the shared EFS filesystem to WordPress uploads folder
+            - name: wordpress-shared-uploads
+              mountPath: /var/www/html/wp-content/uploads
+          resources:
+            requests:
+              cpu: 200m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+      volumes:
+        - name: wordpress-shared-uploads
+          persistentVolumeClaim:
+            claimName: efs-wordpress-shared-pvc
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: wordpress-mysql-service
+  labels:
+    app: wordpress
+spec:
+  ports:
+    - port: 3306
+  selector:
+    app: wordpress
+    tier: database
+  clusterIP: None
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: wordpress-web-service
+  labels:
+    app: wordpress
+spec:
+  type: LoadBalancer
+  ports:
+    - port: 80
+      targetPort: 80
+  selector:
+    app: wordpress
+    tier: frontend

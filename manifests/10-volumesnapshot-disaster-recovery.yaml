@@ -1,0 +1,45 @@
+# -------------------------------------------------------------
+# 1. AWS EBS VolumeSnapshotClass (CSI Driver Snapshotter)
+# -------------------------------------------------------------
+apiVersion: snapshot.storage.k8s.io/v1
+kind: VolumeSnapshotClass
+metadata:
+  name: ebs-snapshot-class
+driver: ebs.csi.aws.com
+deletionPolicy: Retain # Keeps the AWS EBS snapshot even if K8s object is deleted
+parameters:
+  tagSpecification_1: "CreatedBy=EKS-CSI-Snapshotter"
+  tagSpecification_2: "Environment=Production"
+---
+# -------------------------------------------------------------
+# 2. Take a Point-In-Time Snapshot of an Active PVC
+# -------------------------------------------------------------
+apiVersion: snapshot.storage.k8s.io/v1
+kind: VolumeSnapshot
+metadata:
+  name: postgres-db-backup-20260831
+  namespace: default
+spec:
+  volumeSnapshotClassName: ebs-snapshot-class
+  source:
+    persistentVolumeClaimName: postgres-data-postgres-ha-0
+---
+# -------------------------------------------------------------
+# 3. Restore Snapshot into a NEW PersistentVolumeClaim
+# -------------------------------------------------------------
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-db-restored-pvc
+  namespace: default
+spec:
+  storageClassName: ebs-gp3-sc
+  accessModes:
+    - ReadWriteOnce
+  dataSource:
+    name: postgres-db-backup-20260831
+    kind: VolumeSnapshot
+    apiGroup: snapshot.storage.k8s.io
+  resources:
+    requests:
+      storage: 100Gi

@@ -18,13 +18,14 @@ A comprehensive, production-grade DevOps guide covering **AWS Elastic Block Stor
 10. [Static vs. Dynamic Provisioning](#10-static-vs-dynamic-provisioning)
 11. [Storage Architecture Comparison: AWS EBS vs. AWS EFS](#11-storage-architecture-comparison-aws-ebs-vs-aws-efs)
 12. [Architecture Diagrams (Mermaid)](#12-architecture-diagrams-mermaid)
-13. [Behind the Scenes: Control Plane & CSI Execution Lifecycle](#13-behind-the-scenes-control-plane--csi-execution-lifecycle)
-14. [Essential CLI Cheat Sheet for DevOps Engineers](#14-essential-cli-cheat-sheet-for-devops-engineers)
-15. [Production Best Practices & Hardening](#15-production-best-practices--hardening)
-16. [DevOps & Cloud Engineer Interview Questions (With Answers)](#16-devops--cloud-engineer-interview-questions-with-answers)
-17. [Real-World Incident Scenario & Root Cause Analysis](#17-real-world-incident-scenario--root-cause-analysis)
-18. [Key Takeaways](#18-key-takeaways)
-19. [Recommended Repository Structure](#19-recommended-repository-structure)
+13. [Realistic Enterprise Production Storage Architectures](#13-realistic-enterprise-production-storage-architectures)
+14. [Behind the Scenes: Control Plane & CSI Execution Lifecycle](#14-behind-the-scenes-control-plane--csi-execution-lifecycle)
+15. [Essential CLI Cheat Sheet for DevOps Engineers](#15-essential-cli-cheat-sheet-for-devops-engineers)
+16. [Production Best Practices & Hardening](#16-production-best-practices--hardening)
+17. [DevOps & Cloud Engineer Interview Questions (With Answers)](#17-devops--cloud-engineer-interview-questions-with-answers)
+18. [Real-World Incident Scenario & Root Cause Analysis](#18-real-world-incident-scenario--root-cause-analysis)
+19. [Key Takeaways](#19-key-takeaways)
+20. [Recommended Repository Structure](#20-recommended-repository-structure)
 
 ---
 
@@ -1248,7 +1249,229 @@ flowchart TD
 
 ---
 
-## 13. Behind the Scenes: Control Plane & CSI Execution Lifecycle
+## 13. Realistic Enterprise Production Storage Architectures
+
+In real-world enterprise environments, stateful workloads require resilient architectures that overcome cloud storage limitations while maximizing performance and availability.
+
+---
+
+### Architecture 1: Multi-AZ High-Availability Clustered Database (PostgreSQL / MySQL)
+
+#### The Problem
+Because EBS volumes cannot cross Availability Zones, how do you build a database that survives an entire AWS AZ outage?
+
+#### The Solution: Application-Level Replication Across Independent EBS Volumes
+Instead of attempting to share one disk across AZs, each database node runs as an independent replica in a distinct AZ with its own dedicated EBS `gp3` volume. Streaming replication keeps the data synchronized over the AWS high-speed backbone.
+
+```mermaid
+flowchart TD
+    subgraph EKS["EKS Multi-AZ Cluster"]
+        subgraph AZ_A["Availability Zone: us-east-1a"]
+            NodeA["Worker Node 1"]
+            Pod0["Pod: postgres-ha-0 (Primary / Read-Write)"]
+            EBS0["EBS gp3: 100Gi (us-east-1a)"]
+            NodeA --- Pod0
+            EBS0 ==>|Exclusive NVMe| NodeA
+        end
+
+        subgraph AZ_B["Availability Zone: us-east-1b"]
+            NodeB["Worker Node 2"]
+            Pod1["Pod: postgres-ha-1 (Replica / Read-Only)"]
+            EBS1["EBS gp3: 100Gi (us-east-1b)"]
+            NodeB --- Pod1
+            EBS1 ==>|Exclusive NVMe| NodeB
+        end
+
+        subgraph AZ_C["Availability Zone: us-east-1c"]
+            NodeC["Worker Node 3"]
+            Pod2["Pod: postgres-ha-2 (Replica / Read-Only)"]
+            EBS2["EBS gp3: 100Gi (us-east-1c)"]
+            NodeC --- Pod2
+            EBS2 ==>|Exclusive NVMe| NodeC
+        end
+    end
+
+    Pod0 -.->|"WAL Streaming Replication (TCP)"| Pod1
+    Pod0 -.->|"WAL Streaming Replication (TCP)"| Pod2
+
+    Client["App Traffic"] -->|"Writes"| Pod0
+    Client -.->|"Reads"| Pod1
+```
+
+* **Manifest Reference:** [`manifests/08-ha-postgres-statefulset.yaml`](file:///Users/someswararaotarra/Desktop/kubernetes/pv-and-pvc/manifests/08-ha-postgres-statefulset.yaml)
+* **Key Features:**
+  * Uses `StatefulSet` with `volumeClaimTemplates` to provision 3 dedicated EBS volumes in `us-east-1a`, `us-east-1b`, and `us-east-1c`.
+  * Configures `topologySpreadConstraints` so Kubernetes enforces strict 1-replica-per-AZ placement.
+  * If `us-east-1a` fails, Patroni / Stolon promotes `postgres-ha-1` in `us-east-1b` to Primary in under 15 seconds without moving physical disks!
+
+---
+
+### Architecture 2: Hybrid EKS Storage Pattern (Low-Latency EBS for DB + Shared EFS for Web Tier)
+
+#### The Problem
+A multi-replica WordPress or e-commerce web application spans all 3 AZs for high availability. The web pods must share uploaded media files (`/wp-content/uploads`), but the MySQL database requires sub-millisecond I/O latency that NFS cannot deliver.
+
+#### The Solution: Multi-Tier Storage Segregation
+* **Database Tier:** Single/Clustered MySQL instance running on an exclusive AWS EBS `gp3` volume (`ReadWriteOnce`).
+* **Frontend Web Tier:** Horizontally scaled Deployment across all AZs sharing a single AWS EFS filesystem (`ReadWriteMany`).
+
+```mermaid
+flowchart TD
+    subgraph EKS_Cluster["Amazon EKS Multi-AZ Cluster"]
+        subgraph Web_Tier["Web Frontend Tier (Auto-Scaling Deployment)"]
+            Web1["WordPress Pod 1<br/>(us-east-1a)"]
+            Web2["WordPress Pod 2<br/>(us-east-1b)"]
+            Web3["WordPress Pod 3<br/>(us-east-1c)"]
+        end
+
+        subgraph DB_Tier["Database Tier (Stateful Deployment)"]
+            MySQL["MySQL Pod<br/>(us-east-1a)"]
+        end
+    end
+
+    subgraph AWS_Storage["AWS Managed Storage Services"]
+        EFS["AWS EFS (Elastic File System)<br/>Mode: ReadWriteMany (RWX)<br/>Mount: /var/www/html/wp-content/uploads"]
+        EBS["AWS EBS (gp3 Block Storage)<br/>Mode: ReadWriteOnce (RWO)<br/>Mount: /var/lib/mysql"]
+    end
+
+    Web1 ===>|NFSv4.1| EFS
+    Web2 ===>|NFSv4.1| EFS
+    Web3 ===>|NFSv4.1| EFS
+
+    MySQL ===>|NVMe Block Device| EBS
+
+    Web1 -->|TCP 3306| MySQL
+    Web2 -->|TCP 3306| MySQL
+    Web3 -->|TCP 3306| MySQL
+```
+
+* **Manifest Reference:** [`manifests/09-wordpress-hybrid-ebs-efs.yaml`](file:///Users/someswararaotarra/Desktop/kubernetes/pv-and-pvc/manifests/09-wordpress-hybrid-ebs-efs.yaml)
+* **Key Benefit:** Delivers optimal performance (EBS for transactional DB) and horizontal scale (EFS for shared static files).
+
+---
+
+### Architecture 3: Automated Disaster Recovery & Snapshot Lifecycle (AWS EBS CSI Snapshotter)
+
+#### The Problem
+Stateful applications require point-in-time consistent backups. In the event of data corruption or regional disaster recovery, storage must be restorable to any AZ in minutes.
+
+#### The Solution: Kubernetes CRD Snapshots + AWS Backup for EKS
+1. The **AWS EBS CSI Snapshotter** triggers an `ec2:CreateSnapshot` API call via standard Kubernetes `VolumeSnapshot` objects.
+2. Snapshots are stored in Amazon S3 (regional durability 99.999999999%).
+3. To recover, a new PVC is created specifying `dataSource: VolumeSnapshot`, instantly creating a new EBS volume in any desired AZ.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Dev as DevOps Engineer / CronJob
+    participant K8s as K8s API (VolumeSnapshot)
+    participant Snap as AWS EBS CSI Snapshotter
+    participant AWS as AWS EBS & S3 Backup
+    participant RestoredPVC as New Restored PVC (us-east-1b)
+
+    Dev->>K8s: Apply VolumeSnapshot (postgres-data-0)
+    K8s->>Snap: Detects VolumeSnapshot object
+    Snap->>AWS: ec2:CreateSnapshot(vol-04d9ab79a344615f7)
+    AWS-->>Snap: Snapshot created & saved to Amazon S3 (snap-0abc123)
+    Snap-->>K8s: Status: ReadyToUse = true
+    
+    Note over Dev,RestoredPVC: DISASTER RECOVERY OR RESTORE
+    Dev->>K8s: Apply Restored PVC with dataSource: snap-0abc123
+    K8s->>AWS: Create EBS Volume from snap-0abc123 in us-east-1b
+    AWS-->>RestoredPVC: New 100Gi EBS ready in us-east-1b!
+```
+
+* **Manifest Reference:** [`manifests/10-volumesnapshot-disaster-recovery.yaml`](file:///Users/someswararaotarra/Desktop/kubernetes/pv-and-pvc/manifests/10-volumesnapshot-disaster-recovery.yaml)
+
+---
+
+### Architecture 4: High-Throughput Distributed Event Streaming (Apache Kafka KRaft on EKS)
+
+#### The Problem
+High-throughput messaging clusters (Kafka / Pulsar) produce millions of IOPS and require fault tolerance against disk failure and AZ failure.
+
+#### The Solution: Multi-AZ Partition Distribution with High-IOPS EBS
+* 3 Kafka brokers deployed across 3 AZs.
+* Each broker is backed by a dedicated 250Gi `gp3` volume provisioned with custom IOPS (`3,000`) and Throughput (`125 MB/s`).
+* Topic partition replication factor `3` with `min.insync.replicas=2` guarantees zero data loss if an entire AZ goes offline.
+
+```mermaid
+flowchart TD
+    subgraph EKS_Cluster["Apache Kafka on EKS"]
+        subgraph AZ1["AZ: us-east-1a"]
+            Broker0["Kafka Broker 0<br/>(Partition 0 - Leader)"]
+            EBS0["EBS gp3: 250Gi<br/>3,000 IOPS / 125 MB/s"]
+            Broker0 --- EBS0
+        end
+
+        subgraph AZ2["AZ: us-east-1b"]
+            Broker1["Kafka Broker 1<br/>(Partition 0 - Follower)"]
+            EBS1["EBS gp3: 250Gi<br/>3,000 IOPS / 125 MB/s"]
+            Broker1 --- EBS1
+        end
+
+        subgraph AZ3["AZ: us-east-1c"]
+            Broker2["Kafka Broker 2<br/>(Partition 0 - Follower)"]
+            EBS2["EBS gp3: 250Gi<br/>3,000 IOPS / 125 MB/s"]
+            Broker2 --- EBS2
+        end
+    end
+
+    Producer["Data Ingestion"] -->|"Produce (acks=all)"| Broker0
+    Broker0 -.->|"Sync ISR"| Broker1
+    Broker0 -.->|"Sync ISR"| Broker2
+```
+
+* **Manifest Reference:** [`manifests/11-kafka-multi-az-cluster.yaml`](file:///Users/someswararaotarra/Desktop/kubernetes/pv-and-pvc/manifests/11-kafka-multi-az-cluster.yaml)
+
+---
+
+### Architecture 5: Intelligent Node Autoscaling with Karpenter & Topology-Aware EBS Provisioning
+
+#### The Problem
+When a worker node in `us-east-1a` fails or is drained during maintenance, its attached EBS volume becomes orphaned in `us-east-1a`. Traditional autoscalers may launch a replacement node in `us-east-1b` or `us-east-1c`, causing the Pod to remain stuck in `Pending` indefinitely.
+
+#### The Solution: Karpenter Volume Topology Awareness
+Karpenter evaluates the pending Pod's PVC binding and node affinity constraints. It detects that the volume physically resides in `us-east-1a` and dynamically launches an EC2 instance in `us-east-1a` in under **45 seconds**.
+
+```mermaid
+flowchart TD
+    NodeCrash["Worker Node in us-east-1a Terminated!"] --> PodPending["Pod enters PENDING (EBS locked in us-east-1a)"]
+    PodPending --> Karpenter["Karpenter Controller inspects Pod & PV requirements"]
+    Karpenter -->|"Discovers volume is in us-east-1a"| AWS_EC2["Launches new EC2 instance specifically in us-east-1a"]
+    AWS_EC2 --> NodeReady["Node joins EKS cluster (Ready)"]
+    NodeReady --> PodRunning["Kubelet attaches EBS and starts Pod in <45s"]
+```
+
+* **Manifest Reference:** [`manifests/12-karpenter-ebs-nodepool.yaml`](file:///Users/someswararaotarra/Desktop/kubernetes/pv-and-pvc/manifests/12-karpenter-ebs-nodepool.yaml)
+
+---
+
+### Architecture 6: High-Performance AI/ML Training & Checkpointing (S3 CSI + Fast EBS Scratch Disk)
+
+#### The Problem
+Machine learning models (LLMs, Computer Vision) require petabytes of training data (where EBS is cost-prohibitive) but demand high-throughput local disk caching for epoch checkpoints and temporary batch shuffles.
+
+#### The Solution: Hybrid Object Storage + High-Speed EBS Cache
+* **Dataset Ingestion:** **Mountpoint for Amazon S3 CSI Driver** mounts multi-terabyte S3 buckets directly into the training Pod as a POSIX filesystem.
+* **Fast Local Scratch & Checkpoints:** High-speed `gp3`/`io2` EBS volume provides temporary scratch disk for fast backpropagation checkpoints without bottlenecking S3 network throughput.
+
+```mermaid
+flowchart LR
+    subgraph EKS_AI_Node["EKS GPU / AI Training Worker Node"]
+        subgraph TrainingPod["Distributed PyTorch Training Pod"]
+            DataLoader["PyTorch DataLoader<br/>(/mnt/s3-datasets)"]
+            CheckpointWriter["Model Checkpointer<br/>(/mnt/ebs-checkpoint)"]
+        end
+    end
+
+    S3["Amazon S3 Bucket<br/>(Petabyte Training Dataset)"] ===>|S3 CSI Driver (Streaming)| DataLoader
+    CheckpointWriter ===>|Sub-millisecond NVMe Write| EBS["EBS gp3 Scratch Volume<br/>(High IOPS Checkpointing)"]
+```
+
+---
+
+## 14. Behind the Scenes: Control Plane & CSI Execution Lifecycle
 
 When you execute `kubectl apply -f pod.yaml`, an intricate sequence of events occurs across multiple Kubernetes and AWS components.
 
@@ -1288,9 +1511,9 @@ When you execute `kubectl apply -f pod.yaml`, an intricate sequence of events oc
 
 ---
 
-## 14. Essential CLI Cheat Sheet for DevOps Engineers
+## 15. Essential CLI Cheat Sheet for DevOps Engineers
 
-### 14.1 Kubernetes Inspection & Debugging Commands
+### 15.1 Kubernetes Inspection & Debugging Commands
 
 ```bash
 # 1. View all nodes with their Availability Zone topology labels
@@ -1324,7 +1547,7 @@ kubectl logs -n kube-system -l app.kubernetes.io/name=aws-ebs-csi-driver -c ebs-
 kubectl get volumeattachments
 ```
 
-### 14.2 AWS CLI Commands for EBS & EC2 Storage
+### 15.2 AWS CLI Commands for EBS & EC2 Storage
 
 ```bash
 # 1. Describe an EBS volume (AZ, status, size, attachment)
@@ -1352,7 +1575,7 @@ aws ec2 create-snapshot \
 
 ---
 
-## 15. Production Best Practices & Hardening
+## 16. Production Best Practices & Hardening
 
 When deploying stateful workloads on AWS EKS in enterprise production environments, implement these battle-tested standards:
 
@@ -1387,7 +1610,7 @@ When deploying stateful workloads on AWS EKS in enterprise production environmen
 
 ---
 
-## 16. DevOps & Cloud Engineer Interview Questions (With Answers)
+## 17. DevOps & Cloud Engineer Interview Questions (With Answers)
 
 ### Q1: Is a Kubernetes PersistentVolume (PV) always Availability Zone-dependent?
 > **Answer:** No. Whether a PV is AZ-dependent depends entirely on the underlying storage backend. AWS EBS, Azure Managed Disks, and GCP Persistent Disks are block storage devices tied to a single AZ. Conversely, network storage backends like AWS EFS, NFS, Ceph, or AWS FSx are regional or distributed services and can be accessed across multiple AZs.
@@ -1451,7 +1674,7 @@ When deploying stateful workloads on AWS EKS in enterprise production environmen
 
 ---
 
-## 17. Real-World Incident Scenario & Root Cause Analysis
+## 18. Real-World Incident Scenario & Root Cause Analysis
 
 ### Incident Scenario
 > *"We have an EKS cluster spanning worker nodes in `us-east-1a`, `us-east-1b`, and `us-east-1c`. An engineer statically provisioned an EBS volume in `us-east-1a`. When the application Pod was deployed, it was scheduled to a node in `us-east-1b`. What happens behind the scenes, how do we fix it immediately, and how do we prevent it permanently?"*
@@ -1502,7 +1725,7 @@ When deploying stateful workloads on AWS EKS in enterprise production environmen
 
 ---
 
-## 18. Key Takeaways
+## 19. Key Takeaways
 
 1. **EBS is Availability Zone-Dependent:** An AWS EBS volume exists physically in a single AZ and cannot attach to an EC2 instance in another AZ.
 2. **The Pod Must Co-Locate with the Volume:** Kubernetes must schedule any Pod requesting an EBS volume onto a worker node located in that exact same AZ.
@@ -1513,23 +1736,26 @@ When deploying stateful workloads on AWS EKS in enterprise production environmen
 
 ---
 
-## 19. Recommended Repository Structure
+## 20. Recommended Repository Structure
 
 To organize this project cleanly within a GitHub repository, use the following layout:
 
 ```text
 kubernetes-storage/
-├── README.md                                # Master documentation & architectural guide
+├── README.md                                    # Master documentation & architectural guide
 ├── manifests/
-│   ├── 01-static-pv.yaml                    # Statically configured PV with nodeAffinity
-│   ├── 02-static-pvc.yaml                   # Statically bound PVC
-│   ├── 03-pod.yaml                          # Production Pod manifest
-│   ├── 04-service.yaml                      # LoadBalancer service
-│   ├── 05-dynamic-storageclass.yaml         # gp3 StorageClass with WaitForFirstConsumer
-│   ├── 06-dynamic-pvc.yaml                  # Dynamic PVC manifest
-│   └── 07-statefulset-production.yaml       # Production StatefulSet with volumeClaimTemplates
-├── troubleshooting/
-│   └── common-issues.md                     # Deep-dive debugging runbook & command logs
-└── docs/
-    └── architecture-decision-records.md     # ADR: Choosing EBS vs EFS for stateful workloads
+│   ├── 01-static-pv.yaml                        # Statically configured PV with nodeAffinity
+│   ├── 02-static-pvc.yaml                       # Statically bound PVC
+│   ├── 03-pod.yaml                              # Production Pod manifest
+│   ├── 04-service.yaml                          # LoadBalancer service
+│   ├── 05-dynamic-storageclass.yaml             # gp3 StorageClass with WaitForFirstConsumer
+│   ├── 06-dynamic-pvc.yaml                      # Dynamic PVC manifest
+│   ├── 07-statefulset-production.yaml           # Production StatefulSet with volumeClaimTemplates
+│   ├── 08-ha-postgres-statefulset.yaml          # Multi-AZ HA PostgreSQL StatefulSet with dedicated EBS per replica
+│   ├── 09-wordpress-hybrid-ebs-efs.yaml         # Hybrid Storage: Low-Latency EBS for DB + Shared EFS for Web
+│   ├── 10-volumesnapshot-disaster-recovery.yaml # EBS VolumeSnapshot & Instant Cross-AZ Restore
+│   ├── 11-kafka-multi-az-cluster.yaml           # Multi-AZ High-IOPS Apache Kafka Cluster
+│   └── 12-karpenter-ebs-nodepool.yaml           # Topology-Aware Karpenter Autoscaling for Stateful Workloads
+└── troubleshooting/
+    └── common-issues.md                         # Deep-dive debugging runbook & command logs
 ```
