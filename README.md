@@ -1224,7 +1224,7 @@ flowchart TD
         EBS_Disk["EBS Volume<br/>(us-east-1a)"]
         Node_1["Node 1 (us-east-1a)"]
         Pod_1["Pod 1"]
-        EBS_Disk -->|Exclusive Lock| Node_1
+        EBS_Disk -->|"Exclusive Lock"| Node_1
         Node_1 --> Pod_1
     end
 
@@ -1237,9 +1237,9 @@ flowchart TD
         Pod_B["Pod B"]
         Pod_C["Pod C"]
 
-        EFS_Share ===>|NFS Mount| Node_A
-        EFS_Share ===>|NFS Mount| Node_B
-        EFS_Share ===>|NFS Mount| Node_C
+        EFS_Share -->|"NFS Mount"| Node_A
+        EFS_Share -->|"NFS Mount"| Node_B
+        EFS_Share -->|"NFS Mount"| Node_C
 
         Node_A --> Pod_A
         Node_B --> Pod_B
@@ -1271,7 +1271,7 @@ flowchart TD
             Pod0["Pod: postgres-ha-0 (Primary / Read-Write)"]
             EBS0["EBS gp3: 100Gi (us-east-1a)"]
             NodeA --- Pod0
-            EBS0 ==>|Exclusive NVMe| NodeA
+            EBS0 -->|"Exclusive NVMe"| NodeA
         end
 
         subgraph AZ_B["Availability Zone: us-east-1b"]
@@ -1279,7 +1279,7 @@ flowchart TD
             Pod1["Pod: postgres-ha-1 (Replica / Read-Only)"]
             EBS1["EBS gp3: 100Gi (us-east-1b)"]
             NodeB --- Pod1
-            EBS1 ==>|Exclusive NVMe| NodeB
+            EBS1 -->|"Exclusive NVMe"| NodeB
         end
 
         subgraph AZ_C["Availability Zone: us-east-1c"]
@@ -1287,7 +1287,7 @@ flowchart TD
             Pod2["Pod: postgres-ha-2 (Replica / Read-Only)"]
             EBS2["EBS gp3: 100Gi (us-east-1c)"]
             NodeC --- Pod2
-            EBS2 ==>|Exclusive NVMe| NodeC
+            EBS2 -->|"Exclusive NVMe"| NodeC
         end
     end
 
@@ -1334,15 +1334,15 @@ flowchart TD
         EBS["AWS EBS (gp3 Block Storage)<br/>Mode: ReadWriteOnce (RWO)<br/>Mount: /var/lib/mysql"]
     end
 
-    Web1 ===>|NFSv4.1| EFS
-    Web2 ===>|NFSv4.1| EFS
-    Web3 ===>|NFSv4.1| EFS
+    Web1 -->|"NFSv4.1"| EFS
+    Web2 -->|"NFSv4.1"| EFS
+    Web3 -->|"NFSv4.1"| EFS
 
-    MySQL ===>|NVMe Block Device| EBS
+    MySQL -->|"NVMe Block Device"| EBS
 
-    Web1 -->|TCP 3306| MySQL
-    Web2 -->|TCP 3306| MySQL
-    Web3 -->|TCP 3306| MySQL
+    Web1 -->|"TCP 3306"| MySQL
+    Web2 -->|"TCP 3306"| MySQL
+    Web3 -->|"TCP 3306"| MySQL
 ```
 
 * **Manifest Reference:** [`manifests/09-wordpress-hybrid-ebs-efs.yaml`](file:///Users/someswararaotarra/Desktop/kubernetes/pv-and-pvc/manifests/09-wordpress-hybrid-ebs-efs.yaml)
@@ -1440,7 +1440,7 @@ flowchart TD
     PodPending --> Karpenter["Karpenter Controller inspects Pod & PV requirements"]
     Karpenter -->|"Discovers volume is in us-east-1a"| AWS_EC2["Launches new EC2 instance specifically in us-east-1a"]
     AWS_EC2 --> NodeReady["Node joins EKS cluster (Ready)"]
-    NodeReady --> PodRunning["Kubelet attaches EBS and starts Pod in <45s"]
+    NodeReady --> PodRunning["Kubelet attaches EBS and starts Pod in under 45s"]
 ```
 
 * **Manifest Reference:** [`manifests/12-karpenter-ebs-nodepool.yaml`](file:///Users/someswararaotarra/Desktop/kubernetes/pv-and-pvc/manifests/12-karpenter-ebs-nodepool.yaml)
@@ -1465,8 +1465,8 @@ flowchart LR
         end
     end
 
-    S3["Amazon S3 Bucket<br/>(Petabyte Training Dataset)"] ===>|S3 CSI Driver (Streaming)| DataLoader
-    CheckpointWriter ===>|Sub-millisecond NVMe Write| EBS["EBS gp3 Scratch Volume<br/>(High IOPS Checkpointing)"]
+    S3["Amazon S3 Bucket<br/>(Petabyte Training Dataset)"] -->|"S3 CSI Driver (Streaming)"| DataLoader
+    CheckpointWriter -->|"Sub-millisecond NVMe Write"| EBS["EBS gp3 Scratch Volume<br/>(High IOPS Checkpointing)"]
 ```
 
 ---
